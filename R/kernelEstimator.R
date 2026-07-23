@@ -183,14 +183,32 @@ kernelEstimator <- function(
   } else {
     data.frame(train_s = eval_s)
   }
-  fs_hat <- predict(lfit, newdata = newdata, log = FALSE)
+  # Chunk-wise prediction. locfit builds a per-call working set; a single
+  # call on 5M+ points can hit multiple GB of peak allocation. 500k rows
+  # per chunk keeps peak bounded without measurably affecting time.
+  n_eval <- nrow(newdata)
+  chunk_size <- 500000L
+  if (n_eval > chunk_size) {
+    fs_hat <- numeric(n_eval)
+    n_chunks <- as.integer(ceiling(n_eval / chunk_size))
+    for (ci in seq_len(n_chunks)) {
+      idx_start <- chunk_size * (ci - 1L) + 1L
+      idx_end <- min(chunk_size * ci, n_eval)
+      fs_hat[idx_start:idx_end] <- predict(
+        lfit,
+        newdata = newdata[idx_start:idx_end, , drop = FALSE],
+        log = FALSE
+      )
+    }
+  } else {
+    fs_hat <- predict(lfit, newdata = newdata, log = FALSE)
+  }
 
   # Jacobian correction to transform back to original scale
   corrector <- if (is.matrix(eval_s)) {
-    log_corr <- dnorm(eval_s[, 1], log = TRUE) + dnorm(eval_s[, 2], log = TRUE)
-    exp(log_corr)
+    dnorm(eval_s[, 1]) * dnorm(eval_s[, 2])
   } else {
-    exp(dnorm(eval_s, log = TRUE))
+    dnorm(eval_s)
   }
 
   fx_hat <- fs_hat / pmax(corrector, .Machine$double.xmin)

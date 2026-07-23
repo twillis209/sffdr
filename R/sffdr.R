@@ -269,7 +269,7 @@ sffdr <- function(
     }
 
     groups <- as.integer(cut(z, breaks = n_bins, labels = FALSE))
-    ord <- order(groups, p_valid)
+    ord <- order(groups, p_valid, method = "radix")
 
     # Route to the appropriate C++ engine based on user choice
     if (monotone_method == "min") {

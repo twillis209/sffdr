@@ -53,13 +53,20 @@ pi0_model <- function(
   }
 
   z <- as.matrix(z)
-  z_ranked <- apply(z, 2, function(col) {
+  # Preallocated column loop avoids apply()'s list coercion and per-column
+  # function-call overhead. Semantically identical to the apply() form.
+  z_ranked <- matrix(NA_real_, nrow = nrow(z), ncol = ncol(z))
+  colnames(z_ranked) <- colnames(z)
+  for (j in seq_len(ncol(z))) {
+    col <- z[, j]
     n_valid <- sum(!is.na(col))
-    if (n_valid == 0) {
-      return(col)
+    if (n_valid == 0L) {
+      z_ranked[, j] <- col
+    } else {
+      z_ranked[, j] <- rank(col, ties.method = "random", na.last = "keep") /
+        n_valid
     }
-    (rank(col, ties.method = "random", na.last = "keep")) / n_valid
-  })
+  }
 
   n_vars <- ncol(z)
   if (is.null(colnames(z))) {

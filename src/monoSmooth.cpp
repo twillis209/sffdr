@@ -41,9 +41,8 @@ NumericVector monoSmooth_conditional(NumericVector pvalue, NumericVector density
   
   return out;
 }
-#include <Rcpp.h>
+
 #include <vector>
-using namespace Rcpp;
 
 //' Fast Conditional PAVA (Decreasing)
 //'  

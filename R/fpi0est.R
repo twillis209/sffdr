@@ -775,7 +775,7 @@ pi0est_weighted <- function(
   }
 
   # Vectorized weighted pi0: sort-once + cumsum + findInterval
-  ord <- order(p)
+  ord <- order(p, method = "radix")
   p_sorted <- p[ord]
   w_sorted <- weights[ord]
   w_cumsum <- cumsum(w_sorted)

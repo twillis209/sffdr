@@ -39,7 +39,7 @@ fpvalues <- function(lfdr, p = NULL) {
   lfdr_sub <- lfdr[rm_na]
   lfdr_sub[lfdr_sub > 1] <- 1
 
-  o <- order(lfdr_sub, p_sub)
+  o <- order(lfdr_sub, p_sub, method = "radix")
 
   r <- integer(length(o))
   r[o] <- seq_along(o)
