@@ -21,7 +21,14 @@
 # Output: tests/testthat/_reference/<scenario>.rds, three per scenario
 # (pi0_model_<label>, fpi0est_<label>, sffdr_<label>).
 
-library(sffdr)
+# Load sffdr from source if not already installed (works from a fresh worktree).
+if (!"package:sffdr" %in% search()) {
+  if (requireNamespace("pkgload", quietly = TRUE)) {
+    pkgload::load_all(".", quiet = TRUE)
+  } else {
+    library(sffdr)
+  }
+}
 library(withr)
 
 source("tests/testthat/helper-synth.R")
