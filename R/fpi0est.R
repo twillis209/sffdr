@@ -162,7 +162,9 @@ fpi0est <- function(
 
   # Handle missing values
   na_p <- is.na(p)
-  na_z <- apply(z, 1, anyNA)
+  # Row-wise anyNA via .rowSums(is.na(...)) is O(N*K) with no per-row list
+  # coercion; `apply(z, 1, anyNA)` was a real bottleneck at 5M+ rows.
+  na_z <- .rowSums(is.na(z), nrow(z), ncol(z)) > 0
   valid_idx <- !na_z & !na_p
 
   p_valid <- p[valid_idx]
@@ -209,6 +211,24 @@ fpi0est <- function(
   mf <- model.frame(fm, data = z_fit_df, na.action = na.pass)
   X <- model.matrix(attr(mf, "terms"), data = mf)
 
+  # Hoisted attributes: identical for every lambda-value fit. Computing
+  # these once outside the closure saves L calls to .getXlevels()/match.call().
+  saved_terms <- attr(mf, "terms")
+  saved_xlevels <- .getXlevels(saved_terms, mf)
+  saved_call <- match.call()
+
+  # Global pi0 depends only on p_fit + w_fit; compute up front so the fit
+  # loop can score MISE inline without allocating an N x L matrix.
+  if (is.null(w_fit)) {
+    pi0_global <- qvalue::pi0est(p_fit, pi0.method = "bootstrap")$pi0
+  } else {
+    pi0_global <- pi0est_weighted(
+      p_fit,
+      weights = w_fit,
+      pi0.method = "bootstrap"
+    )$pi0
+  }
+
   use_parallel <- ncores > 1L && .Platform$OS.type != "windows"
 
   if (verbose) {
@@ -226,7 +246,7 @@ fpi0est <- function(
     }
   }
 
-  # Fit pi0 model at a single lambda value using precomputed X
+  # Fit pi0 model at a single lambda value using precomputed X + hoisted attrs.
   fit_pi0_at_lambda <- function(lambda_val) {
     y <- as.numeric(p_fit >= lambda_val)
     fam <- if (constrained.p) {
@@ -247,91 +267,153 @@ fpi0est <- function(
       )
     )
 
-    # Restore the attributes required by the custom predict.fastglm2 method
-    rval$terms <- attr(mf, "terms")
-    rval$xlevels <- .getXlevels(attr(mf, "terms"), mf)
-    rval$call <- match.call()
+    rval$terms <- saved_terms
+    rval$xlevels <- saved_xlevels
+    rval$call <- saved_call
     class(rval) <- "fastglm2"
 
     return(rval)
   }
 
-  # Fit models across all lambda values (parallel if ncores > 1)
+  # Predict-safe copy of a fit: keeps coefficients + terms + xlevels + family
+  # so predict.fastglm2 still works, drops the N-length state (fitted values,
+  # residuals, linear predictors, weights) that costs 200-400 MB per fit at
+  # 5M SNPs. This is what makes the 19-lambda scan fit under ~2 GB instead
+  # of ~8 GB.
+  strip_fit <- function(fit) {
+    fit$fitted.values <- NULL
+    fit$residuals <- NULL
+    fit$linear.predictors <- NULL
+    fit$weights <- NULL
+    fit$prior.weights <- NULL
+    fit$y <- NULL
+    fit
+  }
+
+  # Closed-form MISE contribution for one lambda's fpi0 estimate.
+  # See the paper for derivation; k is the analytic minimiser of
+  # mean((ref_pi0 - k * (1 - ref_pi0) - fpi0_i)^2).
+  score_lambda <- function(
+    fpi0_i,
+    ref_pi0,
+    one_minus_ref,
+    denom,
+    pi0_global
+  ) {
+    k <- mean((ref_pi0 - fpi0_i) * one_minus_ref) / denom
+    k <- max(-1, min(1, k))
+    phi_hat <- pmin(ref_pi0 - k * one_minus_ref, 1)
+    omega <- mean((fpi0_i - phi_hat)^2)
+    delta_sq <- (max(mean(fpi0_i) - pi0_global, 0))^2
+    omega + delta_sq
+  }
+
+  n_lambda <- length(lambda)
+  mise_stats <- rep(NA_real_, n_lambda)
+
   if (use_parallel) {
-    fits_raw <- parallel::mclapply(
+    # Parallel path: mclapply forks. To bound peak memory we return only
+    # the fitted-values vector from each worker, not the fit object.
+    fitted_list <- parallel::mclapply(
       lambda,
-      fit_pi0_at_lambda,
+      function(l) {
+        fit <- fit_pi0_at_lambda(l)
+        fitted.values(fit)
+      },
       mc.cores = ncores
     )
-    # Check for errors from mclapply
-    failed <- vapply(fits_raw, inherits, logical(1), "try-error")
+    failed <- vapply(fitted_list, inherits, logical(1), "try-error")
     if (any(failed)) {
       warning(sprintf(
         "%d lambda fits failed in parallel; falling back to sequential.",
         sum(failed)
       ))
       for (i in which(failed)) {
-        fits_raw[[i]] <- tryCatch(
-          fit_pi0_at_lambda(lambda[i]),
+        fitted_list[[i]] <- tryCatch(
+          fitted.values(fit_pi0_at_lambda(lambda[i])),
           error = function(e) NULL
         )
       }
     }
-    fpi0_models <- data.frame(lambda = lambda)
-    fpi0_models$fpi0 <- fits_raw
+
+    ref_pi0 <- pmin(fitted_list[[1]] / (1 - lambda[1]), 1)
+    one_minus_ref <- 1 - ref_pi0
+    denom <- mean(one_minus_ref^2)
+
+    for (i in seq_len(n_lambda)) {
+      fpi0_i <- pmin(fitted_list[[i]] / (1 - lambda[i]), 1)
+      mise_stats[i] <- score_lambda(
+        fpi0_i, ref_pi0, one_minus_ref, denom, pi0_global
+      )
+    }
+    rm(fitted_list)
+
+    # Parallel path retained no fit objects; refit the winner in the driver.
+    best_fit <- NULL
   } else {
-    fpi0_models <- data.frame(lambda = lambda)
-    fpi0_models$fpi0 <- .lapply_pb(lambda, fit_pi0_at_lambda, verbose = verbose)
+    # Sequential path: fit one lambda at a time, keep only the running best
+    # fit (stripped) plus ref_pi0. Peak memory ~= 2 fits' worth of state,
+    # not L fits + an L x N matrix.
+    pb <- NULL
+    if (verbose) {
+      pb <- utils::txtProgressBar(
+        min = 0,
+        max = n_lambda,
+        style = 3,
+        width = 47
+      )
+    }
+
+    first_fit <- fit_pi0_at_lambda(lambda[1])
+    ref_pi0 <- pmin(fitted.values(first_fit) / (1 - lambda[1]), 1)
+    one_minus_ref <- 1 - ref_pi0
+    denom <- mean(one_minus_ref^2)
+
+    mise_stats[1] <- score_lambda(
+      ref_pi0, ref_pi0, one_minus_ref, denom, pi0_global
+    )
+    best_idx <- 1L
+    best_mise <- mise_stats[1]
+    best_fit <- strip_fit(first_fit)
+    rm(first_fit)
+    if (!is.null(pb)) utils::setTxtProgressBar(pb, 1L)
+
+    if (n_lambda >= 2L) {
+      for (i in seq(2L, n_lambda)) {
+        fit_i <- fit_pi0_at_lambda(lambda[i])
+        fpi0_i <- pmin(fitted.values(fit_i) / (1 - lambda[i]), 1)
+        mise_stats[i] <- score_lambda(
+          fpi0_i, ref_pi0, one_minus_ref, denom, pi0_global
+        )
+
+        if (!is.na(mise_stats[i]) && mise_stats[i] < best_mise) {
+          best_mise <- mise_stats[i]
+          best_idx <- i
+          best_fit <- strip_fit(fit_i)
+        }
+        rm(fit_i, fpi0_i)
+
+        if (!is.null(pb)) utils::setTxtProgressBar(pb, i)
+      }
+    }
+
+    if (!is.null(pb)) {
+      close(pb)
+      cat("\r", strrep(" ", 47 + 10), "\r", sep = "")
+    }
   }
-
-  # Extract fitted pi0 values for all lambda
-  fpi0_matrix <- sapply(seq_along(lambda), function(i) {
-    pmin(fitted.values(fpi0_models$fpi0[[i]]) / (1 - lambda[i]), 1)
-  })
-
-  ref_pi0 <- pmin(fitted.values(fpi0_models$fpi0[[1]]) / (1 - lambda[1]), 1)
 
   # Select optimal lambda via closed-form MISE
   if (verbose) {
     message("  Selecting optimal lambda via MISE...")
   }
 
-  # Compute global pi0
-  if (is.null(w_fit)) {
-    pi0_global <- qvalue::pi0est(p_fit, pi0.method = "bootstrap")$pi0
-  } else {
-    pi0_global <- pi0est_weighted(
-      p_fit,
-      weights = w_fit,
-      pi0.method = "bootstrap"
-    )$pi0
-  }
-
-  # Precompute shared terms for closed-form k
-  one_minus_ref <- 1 - ref_pi0
-  denom <- mean(one_minus_ref^2)
-
-  mise_stats <- vapply(
-    seq_along(lambda),
-    function(i) {
-      fpi0_i <- fpi0_matrix[, i]
-      # Closed-form solution for k minimising mean((ref - k*(1-ref) - f)^2)
-      k <- mean((ref_pi0 - fpi0_i) * one_minus_ref) / denom
-      # Ensure k stays strictly within the [-1, 1] bounds
-      k <- max(-1, min(1, k))
-      phi_hat <- pmin(ref_pi0 - k * one_minus_ref, 1)
-      omega <- mean((fpi0_i - phi_hat)^2)
-      delta_sq <- (max(mean(fpi0_i) - pi0_global, 0))^2
-      omega + delta_sq
-    },
-    numeric(1)
-  )
-
   # Guard against all-NA MISE
-  min_idx <- which.min(mise_stats)
-  if (length(min_idx) == 0) {
+  if (all(is.na(mise_stats))) {
     warning("All MISE values are NA; defaulting to largest lambda.")
-    min_idx <- length(lambda)
+    min_idx <- n_lambda
+  } else {
+    min_idx <- which.min(mise_stats)
   }
   lambda_hat <- lambda[min_idx]
 
@@ -339,8 +421,21 @@ fpi0est <- function(
     message(sprintf("  Selected lambda: %.2f", lambda_hat))
   }
 
-  fpi0_models$chosen <- fpi0_models$lambda == lambda_hat
-  fpi0_selected <- fpi0_models[fpi0_models$chosen, ]
+  # Sequential path already tracked the winning fit; parallel path needs a
+  # refit (cheap: one GLM). This guarantees best_fit corresponds to lambda_hat.
+  if (use_parallel || is.null(best_fit) || best_idx != min_idx) {
+    best_fit <- strip_fit(fit_pi0_at_lambda(lambda_hat))
+    best_idx <- min_idx
+  }
+
+  # tableLambda return shape: keep the winner's stripped fit and NULLs for
+  # the rest. Preserves the list-column API without paying the retention cost.
+  fpi0_list <- vector("list", n_lambda)
+  fpi0_list[[best_idx]] <- best_fit
+  fpi0_models <- data.frame(lambda = lambda)
+  fpi0_models$fpi0 <- fpi0_list
+  fpi0_models$chosen <- seq_len(n_lambda) == best_idx
+  fpi0_selected <- fpi0_models[best_idx, ]
 
   # Predict for all valid observations (chunk-wise for large data memory safety)
   if (verbose) {
