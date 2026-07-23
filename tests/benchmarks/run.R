@@ -19,7 +19,14 @@ if (!requireNamespace("profmem", quietly = TRUE)) {
   stop("Package 'profmem' required for benchmarks.")
 }
 
-library(sffdr)
+# Load sffdr from source if not installed (works from a fresh checkout).
+if (!"package:sffdr" %in% search()) {
+  if (requireNamespace("pkgload", quietly = TRUE)) {
+    pkgload::load_all(".", quiet = TRUE)
+  } else {
+    library(sffdr)
+  }
+}
 library(withr)
 source("tests/testthat/helper-synth.R")
 
