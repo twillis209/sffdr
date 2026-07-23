@@ -23,8 +23,10 @@ Imports:
     Rcpp
 LinkingTo: 
     Rcpp
-Suggests: 
+Suggests:
     testthat (>= 3.0.0),
     knitr,
-    rmarkdown
+    rmarkdown,
+    bench,
+    profmem
 RoxygenNote: 7.3.3
