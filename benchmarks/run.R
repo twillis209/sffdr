@@ -1,10 +1,10 @@
 # Benchmark harness for sffdr.
 #
 # Skipped by default. To run:
-#   SFFDR_BENCH=1 Rscript tests/benchmarks/run.R
+#   SFFDR_BENCH=1 Rscript benchmarks/run.R
 #
 # Optionally also SFFDR_BENCH_LARGE=1 to include the 5M-scale run.
-# Emits tests/benchmarks/reference.csv (rows are function/scale, columns
+# Emits benchmarks/reference.csv (rows are function/scale, columns
 # are median time, memory allocated, number of iterations).
 
 if (Sys.getenv("SFFDR_BENCH", "0") != "1") {
@@ -41,7 +41,7 @@ run_bench <- function(fn, ...) {
 }
 
 record <- function(rows) {
-  path <- "tests/benchmarks/reference.csv"
+  path <- "benchmarks/reference.csv"
   dir.create("tests/benchmarks", showWarnings = FALSE, recursive = TRUE)
   df <- do.call(rbind, rows)
   write.csv(df, path, row.names = FALSE)
@@ -146,5 +146,5 @@ trace <- profmem::profmem({
     fpi0est(d$p, pi0_model_obj = mpi0, weights = d$weights, verbose = FALSE)
   )
 })
-saveRDS(trace, "tests/benchmarks/profmem-fpi0est-100k.rds")
-message("Wrote tests/benchmarks/profmem-fpi0est-100k.rds")
+saveRDS(trace, "benchmarks/profmem-fpi0est-100k.rds")
+message("Wrote benchmarks/profmem-fpi0est-100k.rds")

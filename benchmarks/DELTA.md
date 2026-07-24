@@ -1,6 +1,6 @@
 # Benchmark delta: `main` vs `fpi0est-memory-refactor`
 
-Run: `SFFDR_BENCH=1 Rscript tests/benchmarks/run.R` from each branch,
+Run: `SFFDR_BENCH=1 Rscript benchmarks/run.R` from each branch,
 same host (M3 Pro, sffdr-dev conda env, bench 1.1.4 / profmem 0.7.0).
 
 ## bench::mark medians (3 iterations)
@@ -37,6 +37,22 @@ algebra. The refactor is expected to break even on time and win on
 **peak memory** — precisely the OOM condition at 5M+ scale in an 8 GB VM
 that motivated the change.
 
+`benchmarks/profile-fpi0est.R` (Rprof, 5 iterations at 100K) confirms:
+
+| Function                | Main s | Refactor s | Δ     |
+|-------------------------|-------:|-----------:|------:|
+| fpi0est (5 iters total) | 43.17  | 43.27      | +0.2% |
+| fastglm::fastglm        | 40.70  | 41.18      | +1.2% |
+| fastglmPure (C++ solver)| 39.90  | ~40.34     | +1.1% |
+| fit_glm self-time       | 27.56  | 28.13      | +2.1% |
+| `apply(z, 1, anyNA)`    |  0.64  | 0          | -100% |
+
+~95% of fpi0est time is fastglm's Newton-Raphson iterations. Everything
+else (strip_fit, score_lambda closure, rm(), progress bar, radix
+ordering) is below the profiler's noise floor at 100K. The +20% figure
+`bench::mark(iterations = 3)` reported at 100K is pure run-to-run
+scatter; increase iterations for a tighter estimate.
+
 ## The scale that matters
 
 fpi0est @ 5M was killed by the OOM killer on main (Ubuntu VM, 8 GB
@@ -51,4 +67,4 @@ falls from ~5 GB to ~500 MB at N=5M — the ~10x margin that turns
 "OOM" into "runs comfortably".
 
 To empirically confirm, run `SFFDR_BENCH=1 SFFDR_BENCH_LARGE=1 Rscript
-tests/benchmarks/run.R` on both branches (needs ~24 GB RAM total).
+benchmarks/run.R` on both branches (needs ~24 GB RAM total).

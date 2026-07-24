@@ -42,5 +42,6 @@
 ^Meta$
 ^CRAN-SUBMISSION$
 ^\.DS_Store$
-^tests/benchmarks$
+^benchmarks$
+^tests/testthat/_reference$
 ^tests/testthat/regenerate-references\.R$

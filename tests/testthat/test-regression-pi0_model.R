@@ -6,6 +6,9 @@
 # tolerance 1e-12.
 
 test_that("pi0_model matches reference for every scenario", {
+  # Dev-only: CRAN shouldn't spend ~30s on golden-snapshot regressions.
+  # Reference files are also .Rbuildignore'd so the package tarball stays lean.
+  skip_on_cran()
   scenarios <- sffdr_scenarios()
 
   for (nm in names(scenarios)) {
